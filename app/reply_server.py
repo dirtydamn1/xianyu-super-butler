@@ -6406,6 +6406,7 @@ class AIReplySettings(BaseModel):
     context_message_limit: int = 12
     context_expire_minutes: int = 120
     custom_prompts: str = ""
+    reply_max_chars: Optional[int] = None
 
 
 def _public_ai_reply_settings(settings: dict) -> dict:
@@ -6494,6 +6495,9 @@ def update_ai_reply_settings(cookie_id: str, settings: AIReplySettings, current_
         settings_dict['context_expire_minutes'] = max(
             5, min(1440, settings.context_expire_minutes)
         )
+        if settings_dict.get('reply_max_chars') is not None:
+            value = int(settings_dict['reply_max_chars'])
+            settings_dict['reply_max_chars'] = max(20, min(2000, value)) if value > 0 else None
         if not settings_dict.get('api_key'):
             settings_dict['api_key'] = db_manager.get_account_ai_api_key(cookie_id)
         success = db_manager.save_ai_reply_settings(cookie_id, settings_dict)

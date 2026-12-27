@@ -91,6 +91,7 @@ const AccountList: React.FC = () => {
     context_message_limit: 12,
     context_expire_minutes: 120,
     custom_prompts: '',
+    reply_max_chars: null,
   });
   const [saving, setSaving] = useState(false);
 
@@ -116,6 +117,7 @@ const AccountList: React.FC = () => {
         max_discount_amount: allAISettings[account.id]?.max_discount_amount ?? 100,
         max_bargain_rounds: allAISettings[account.id]?.max_bargain_rounds ?? 3,
         custom_prompts: allAISettings[account.id]?.custom_prompts ?? '',
+        reply_max_chars: allAISettings[account.id]?.reply_max_chars ?? null,
       }));
 
       setAccounts(accountsWithAI);
@@ -382,6 +384,7 @@ const AccountList: React.FC = () => {
         context_message_limit: settings.context_message_limit ?? 12,
         context_expire_minutes: settings.context_expire_minutes ?? 120,
         custom_prompts: settings.custom_prompts ?? '',
+        reply_max_chars: settings.reply_max_chars ?? null,
       });
     } catch (e) {
       console.error('Failed to load AI settings:', e);
@@ -1157,6 +1160,19 @@ const AccountList: React.FC = () => {
                       max="10"
                     />
                     <p className="text-xs text-gray-500 mt-1">买家最多可以砍价的次数</p>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-bold text-gray-700 mb-2">回复字数上限</label>
+                    <input
+                      type="number"
+                      value={aiSettings.reply_max_chars ?? ''}
+                      onChange={(e) => setAiSettings({ ...aiSettings, reply_max_chars: e.target.value === '' ? null : (parseInt(e.target.value) || null) })}
+                      className="ios-input w-full rounded-md px-3 py-2.5"
+                      min="20"
+                      max="2000"
+                      placeholder="留空使用默认"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">留空 = 默认简短风格；例如填 400 则要求 10~400 字</p>
                   </div>
                 </div>
               </div>

@@ -374,9 +374,46 @@ class AIReplyEngine:
             raise last_exc
         return None
 
-    def _resolve_system_prompt(self, raw_prompts: str, intent: str) -> str:
+    # 回复字数上限配置（ai_reply_settings.reply_max_chars）。
+    # 未配置时沿用内置提示词的「每句≤10字，总字数≤40字」与 300 字符截断；
+    # 配置后由业务方决定，提示词与截断都以它为准。
+    DEFAULT_REPLY_MAX_CHARS = 300
+    REPLY_MAX_CHARS_MIN = 20
+    REPLY_MAX_CHARS_MAX = 2000
+
+    # 内置提示词里的字数要求整行（三个意图各一行，措辞不同）
+    _LENGTH_RULE_LINE = re.compile(r'语言要求：[^\n]*')
+
+    @classmethod
+    def _resolve_reply_max_chars(cls, settings: dict) -> Optional[int]:
+        """读取回复字数上限配置。未配置（None / 空 / <=0）返回 None，沿用内置规则。"""
+        raw = (settings or {}).get('reply_max_chars')
+        if raw in (None, ''):
+            return None
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return None
+        if value <= 0:
+            return None
+        return max(cls.REPLY_MAX_CHARS_MIN, min(cls.REPLY_MAX_CHARS_MAX, value))
+
+    @classmethod
+    def _apply_length_rule(cls, prompt: str, max_chars: Optional[int]) -> str:
+        """配置了回复字数上限时，替换内置提示词里的字数要求行。"""
+        if not max_chars:
+            return prompt
+        rule = f"语言要求：回复不少于 10 字，总字数不超过 {max_chars} 字。"
+        if cls._LENGTH_RULE_LINE.search(prompt):
+            return cls._LENGTH_RULE_LINE.sub(rule, prompt, count=1)
+        return f"{prompt}\n{rule}"
+
+    def _resolve_system_prompt(self, raw_prompts: str, intent: str,
+                               max_chars: Optional[int] = None) -> str:
         """兼容旧版 JSON 提示词和新版纯文本风格说明。"""
-        base_prompt = self.default_prompts.get(intent, self.default_prompts['default'])
+        base_prompt = self._apply_length_rule(
+            self.default_prompts.get(intent, self.default_prompts['default']), max_chars
+        )
         if not raw_prompts or not raw_prompts.strip():
             return base_prompt
 
@@ -388,7 +425,7 @@ class AIReplyEngine:
         if isinstance(parsed, dict):
             selected = parsed.get(intent) or parsed.get('default')
             if isinstance(selected, str) and selected.strip():
-                return selected.strip()
+                return self._apply_length_rule(selected.strip(), max_chars)
         return base_prompt
 
     # 部分服务端（vLLM、OpenRouter 转发的推理模型等）不走 reasoning_content，
@@ -414,8 +451,11 @@ class AIReplyEngine:
         '对话历史',
     )
 
-    def _normalize_reply(self, reply: object) -> Optional[str]:
-        """清理模型输出，拒绝空内容、思维链泄露，并限制自动发送长度。"""
+    def _normalize_reply(self, reply: object, max_chars: Optional[int] = None) -> Optional[str]:
+        """清理模型输出，拒绝空内容、思维链泄露，并限制自动发送长度。
+
+        max_chars 来自账号的 reply_max_chars 配置；未配置时沿用 300 字符。
+        """
         if not isinstance(reply, str):
             return None
 
@@ -436,7 +476,13 @@ class AIReplyEngine:
             )
             return None
 
-        return normalized[:300]
+        try:
+            limit = int(max_chars) if max_chars else self.DEFAULT_REPLY_MAX_CHARS
+        except (TypeError, ValueError):
+            limit = self.DEFAULT_REPLY_MAX_CHARS
+        if limit <= 0:
+            limit = self.DEFAULT_REPLY_MAX_CHARS
+        return normalized[:limit]
 
     @staticmethod
     def is_system_or_order_event(message: object) -> bool:
@@ -660,6 +706,7 @@ class AIReplyEngine:
                 
                 # 1. 获取AI回复设置
                 settings = db_manager.get_ai_reply_settings(cookie_id)
+                reply_max_chars = self._resolve_reply_max_chars(settings)
 
                 # 3. 获取对话历史
                 context = []
@@ -693,6 +740,7 @@ class AIReplyEngine:
                 system_prompt = self._resolve_system_prompt(
                     settings.get('custom_prompts', ''),
                     intent,
+                    reply_max_chars,
                 )
 
                 # 7. 构建商品信息
@@ -704,6 +752,7 @@ class AIReplyEngine:
                 max_bargain_rounds = settings.get('max_bargain_rounds', 3)
                 max_discount_percent = settings.get('max_discount_percent', 10)
                 max_discount_amount = settings.get('max_discount_amount', 100)
+                length_hint = '' if reply_max_chars else '简短'
 
                 safety_prompt = f"""
 
@@ -720,7 +769,7 @@ class AIReplyEngine:
 - 只能依据上述商品事实回答，不得编造库存、规格、物流或售后承诺。
 - 付款、发货、退款、收货和订单完成由系统订单状态与自动发货规则处理。
 - 未经系统确认，不得声称上述操作已成功，也不得要求买家重复付款。
-- 直接输出适合发送给买家的简短回复，不要解释规则。"""
+- 直接输出适合发送给买家的{length_hint}回复，不要解释规则。"""
 
                 messages = [
                     {"role": "system", "content": system_prompt + safety_prompt},
@@ -735,7 +784,7 @@ class AIReplyEngine:
 
                 reply = self._generate_with_retry(settings, messages, cookie_id)
 
-                reply = self._normalize_reply(reply)
+                reply = self._normalize_reply(reply, reply_max_chars)
                 if not reply:
                     logger.warning(f"AI服务返回空回复，账号={cookie_id}, intent={intent}")
                     return None

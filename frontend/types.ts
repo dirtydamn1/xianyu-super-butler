@@ -58,6 +58,7 @@ export interface AccountDetail {
   max_discount_amount?: number;
   max_bargain_rounds?: number;
   custom_prompts?: string;
+  reply_max_chars?: number | null;
 }
 
 // Orders
@@ -597,6 +598,7 @@ export interface AIReplySettings {
   context_message_limit: number;
   context_expire_minutes: number;
   custom_prompts: string;
+  reply_max_chars?: number | null;
 }
 
 // Default Reply

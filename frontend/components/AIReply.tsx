@@ -39,6 +39,7 @@ const defaultSettings: AIReplySettings = {
   context_message_limit: 12,
   context_expire_minutes: 120,
   custom_prompts: '',
+  reply_max_chars: null,
 };
 
 const AIReply: React.FC = () => {
@@ -326,6 +327,22 @@ const AIReply: React.FC = () => {
                       onChange={event => updateSetting('max_bargain_rounds', Number(event.target.value))}
                       className="ios-input w-full rounded-md px-3 py-2.5 text-sm"
                     />
+                  </label>
+                  <label>
+                    <span className="mb-1.5 block text-sm font-semibold text-gray-700">回复字数上限</span>
+                    <input
+                      type="number"
+                      min={20}
+                      max={2000}
+                      placeholder="留空使用默认"
+                      value={settings.reply_max_chars ?? ''}
+                      onChange={event => updateSetting(
+                        'reply_max_chars',
+                        event.target.value === '' ? null : Number(event.target.value),
+                      )}
+                      className="ios-input w-full rounded-md px-3 py-2.5 text-sm"
+                    />
+                    <span className="mt-1 block text-xs text-gray-500">留空 = 内置简短风格（约 40 字、最多 300 字）；填写后提示词改为 10~该值 字，并按该值截断（20~2000）。</span>
                   </label>
                   <label className="sm:col-span-3">
                     <span className="mb-1.5 block text-sm font-semibold text-gray-700">回复风格与业务规则</span>
