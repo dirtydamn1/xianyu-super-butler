@@ -179,6 +179,7 @@ class DBManager:
                 context_message_limit INTEGER DEFAULT 12,
                 context_expire_minutes INTEGER DEFAULT 120,
                 custom_prompts TEXT,
+                reply_max_chars INTEGER,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (cookie_id) REFERENCES cookies(id) ON DELETE CASCADE
@@ -1071,6 +1072,7 @@ class DBManager:
                 'context_enabled': "BOOLEAN DEFAULT TRUE",
                 'context_message_limit': "INTEGER DEFAULT 12",
                 'context_expire_minutes': "INTEGER DEFAULT 120",
+                'reply_max_chars': "INTEGER",
             }
             for column_name, column_type in ai_context_columns.items():
                 if column_name not in ai_setting_columns:
@@ -2821,6 +2823,15 @@ class DBManager:
     # -------------------- AI回复设置操作 --------------------
     def save_ai_reply_settings(self, cookie_id: str, settings: dict) -> bool:
         """保存AI回复设置"""
+        reply_max_chars = settings.get('reply_max_chars')
+        if reply_max_chars in (None, ''):
+            reply_max_chars = None
+        else:
+            try:
+                value = int(reply_max_chars)
+                reply_max_chars = max(20, min(2000, value)) if value > 0 else None
+            except (TypeError, ValueError):
+                reply_max_chars = None
         with self.lock:
             try:
                 cursor = self.conn.cursor()
@@ -2829,8 +2840,8 @@ class DBManager:
                 (cookie_id, ai_enabled, model_name, api_key, base_url, user_agent,
                  max_discount_percent, max_discount_amount, max_bargain_rounds,
                  context_enabled, context_message_limit, context_expire_minutes,
-                 custom_prompts, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                 custom_prompts, reply_max_chars, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ''', (
                     cookie_id,
                     settings.get('ai_enabled', False),
@@ -2844,7 +2855,8 @@ class DBManager:
                     settings.get('context_enabled', True),
                     max(2, min(30, int(settings.get('context_message_limit', 12)))),
                     max(5, min(1440, int(settings.get('context_expire_minutes', 120)))),
-                    settings.get('custom_prompts', '')
+                    settings.get('custom_prompts', ''),
+                    reply_max_chars
                 ))
                 self.conn.commit()
                 logger.debug(f"AI回复设置保存成功: {cookie_id}")
@@ -2871,7 +2883,7 @@ class DBManager:
                 SELECT ai_enabled, model_name, api_key, base_url, user_agent,
                        max_discount_percent, max_discount_amount, max_bargain_rounds,
                        context_enabled, context_message_limit, context_expire_minutes,
-                       custom_prompts
+                       custom_prompts, reply_max_chars
                 FROM ai_reply_settings WHERE cookie_id = ?
                 ''', (cookie_id,))
 
@@ -2905,7 +2917,8 @@ class DBManager:
                         'context_enabled': bool(result[8]),
                         'context_message_limit': result[9] or 12,
                         'context_expire_minutes': result[10] or 120,
-                        'custom_prompts': result[11]
+                        'custom_prompts': result[11],
+                        'reply_max_chars': result[12]
                     }
                 else:
                     # 账号没有设置，使用系统设置作为默认值
@@ -2921,7 +2934,8 @@ class DBManager:
                         'context_enabled': True,
                         'context_message_limit': 12,
                         'context_expire_minutes': 120,
-                        'custom_prompts': ''
+                        'custom_prompts': '',
+                        'reply_max_chars': None
                     }
             except Exception as e:
                 logger.error(f"获取AI回复设置失败: {e}")
@@ -2937,7 +2951,8 @@ class DBManager:
                     'context_enabled': True,
                     'context_message_limit': 12,
                     'context_expire_minutes': 120,
-                    'custom_prompts': ''
+                    'custom_prompts': '',
+                    'reply_max_chars': None
                 }
 
     def get_account_ai_api_key(self, cookie_id: str) -> str:
@@ -2964,7 +2979,7 @@ class DBManager:
                 SELECT cookie_id, ai_enabled, model_name, api_key, base_url, user_agent,
                        max_discount_percent, max_discount_amount, max_bargain_rounds,
                        context_enabled, context_message_limit, context_expire_minutes,
-                       custom_prompts
+                       custom_prompts, reply_max_chars
                 FROM ai_reply_settings
                 ''')
 
@@ -2983,7 +2998,8 @@ class DBManager:
                         'context_enabled': bool(row[9]),
                         'context_message_limit': row[10] or 12,
                         'context_expire_minutes': row[11] or 120,
-                        'custom_prompts': row[12]
+                        'custom_prompts': row[12],
+                        'reply_max_chars': row[13]
                     }
 
                 return result

@@ -1039,7 +1039,8 @@ export const updateAccountAISettings = async (cookieId: string, settings: Partia
     context_enabled: settings.context_enabled ?? true,
     context_message_limit: settings.context_message_limit ?? 12,
     context_expire_minutes: settings.context_expire_minutes ?? 120,
-    custom_prompts: settings.custom_prompts ?? ''
+    custom_prompts: settings.custom_prompts ?? '',
+    reply_max_chars: settings.reply_max_chars ?? null
   };
   return put(`/ai-reply-settings/${cookieId}`, payload);
 }
