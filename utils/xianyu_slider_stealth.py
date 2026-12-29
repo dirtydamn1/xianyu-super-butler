@@ -21,6 +21,7 @@ from typing import Optional, List, Dict, Any, Callable
 from loguru import logger
 
 from utils import browser_limit
+from utils.account_display import account_display
 from utils.user_agents import CHROME_UA
 
 # 滑块优先用 Patchright —— Playwright 的反检测分支，修掉了 CDP 层面的自动化痕迹。
@@ -3701,12 +3702,13 @@ class XianyuSliderStealth:
                             if notification_callback:
                                 try:
                                     if screenshot_path or frame_url:
-                                        # 构造清晰的通知消息
+                                        # 构造清晰的通知消息（账号后面跟上账户名，方便一眼分辨是哪个号）
+                                        account_label = account_display(self.pure_user_id)
                                         if screenshot_path:
                                             
                                             notification_msg = (
                                                 f"⚠️ 账号密码登录需要人脸验证\n\n"
-                                                f"账号: {self.pure_user_id}\n"
+                                                f"账号: {account_label}\n"
                                                 f"时间: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                                                 f"请登录自动化网站，访问账号管理模块，进行对应账号的人脸验证"
                                                 f"在验证期间，闲鱼自动回复暂时无法使用。"
@@ -3714,7 +3716,7 @@ class XianyuSliderStealth:
                                         else:
                                             notification_msg = (
                                                 f"⚠️ 账号密码登录需要人脸验证\n\n"
-                                                f"账号: {self.pure_user_id}\n"
+                                                f"账号: {account_label}\n"
                                                 f"时间: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                                                 f"请点击验证链接完成验证:\n{frame_url}\n\n"
                                                 f"在验证期间，闲鱼自动回复暂时无法使用。"
