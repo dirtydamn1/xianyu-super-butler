@@ -26,6 +26,7 @@ from collections import defaultdict
 from app.db_manager import db_manager
 from app.specification import combine_legacy_specification
 from utils.log_sanitizer import redact_log_record, redact_sensitive_text
+from utils.account_display import account_display
 from utils.user_agents import CHROME_UA, SEC_CH_UA
 
 # 滑块验证补丁已废弃，使用集成的 Playwright 登录方法
@@ -5069,9 +5070,9 @@ class XianyuLive:
 
             logger.info(f"📱 找到 {len(notifications)} 个通知渠道配置")
 
-            # 构建通知消息
+            # 构建通知消息（账号后面跟上账户名，方便一眼分辨是哪个号）
             notification_msg = f"🚨 接收消息通知\n\n" \
-                             f"账号: {self.cookie_id}\n" \
+                             f"账号: {account_display(self.cookie_id)}\n" \
                              f"买家: {send_user_name} (ID: {send_user_id})\n" \
                              f"商品ID: {item_id or '未知'}\n" \
                              f"聊天ID: {chat_id or '未知'}\n" \
@@ -5639,21 +5640,22 @@ class XianyuLive:
                 logger.warning("没有订阅该事件的通知规则，跳过Token刷新通知")
                 return
 
-            # 构造通知消息
+            # 构造通知消息（账号后面跟上账户名，方便一眼分辨是哪个号）
+            account_label = account_display(self.cookie_id)
             # 判断异常信息中是否包含"滑块验证成功"
             if "滑块验证成功" in error_message:
                 notification_msg = f"{error_message}\n\n" \
-                                  f"账号: {self.cookie_id}\n" \
+                                  f"账号: {account_label}\n" \
                                   f"时间: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
             elif verification_url:
                 # 如果有验证链接，添加到消息中
                 notification_msg = f"{error_message}\n\n" \
-                                  f"账号: {self.cookie_id}\n" \
+                                  f"账号: {account_label}\n" \
                                   f"时间: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n" \
                                   f"验证链接: {verification_url}\n"
             else:
                 notification_msg = f"Token刷新异常\n\n" \
-                                  f"账号ID: {self.cookie_id}\n" \
+                                  f"账号ID: {account_label}\n" \
                                   f"异常时间: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())}\n" \
                                   f"异常信息: {error_message}\n\n" \
                                   f"请检查账号Cookie是否过期，如有需要请及时更新Cookie配置。\n"
@@ -5806,9 +5808,9 @@ class XianyuLive:
                 logger.warning(f"没有订阅 {event_type} 事件的通知规则，跳过自动发货通知")
                 return
 
-            # 构造通知消息
+            # 构造通知消息（账号后面跟上账户名，方便一眼分辨是哪个号）
             notification_message = f"🚨 自动发货通知\n\n" \
-                                 f"账号: {self.cookie_id}\n" \
+                                 f"账号: {account_display(self.cookie_id)}\n" \
                                  f"买家: {send_user_name} (ID: {send_user_id})\n" \
                                  f"商品ID: {item_id}\n" \
                                  f"聊天ID: {chat_id or '未知'}\n" \
@@ -7861,7 +7863,7 @@ class XianyuLive:
         if not alerts:
             return 0
 
-        lines = [f"⚠️ 发货超时提醒（账号 {self.cookie_id}）", ""]
+        lines = [f"⚠️ 发货超时提醒（账号 {account_display(self.cookie_id)}）", ""]
         for label, parsed in alerts:
             lines.append(
                 f"[{label}] 订单 {parsed['order_id']}\n"
