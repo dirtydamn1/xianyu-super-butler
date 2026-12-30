@@ -1502,6 +1502,60 @@ class XianyuLive:
         }
         return isinstance(message, str) and message.strip() in auto_delivery_messages
 
+    def _normalize_card_update_message(self, message: dict):
+        """把「卡片原位更新包」折算成标准聊天消息，让后续自动发货流程能接住。
+
+        闲鱼有时不发「我已付款，等待你发货」聊天卡片，而是对之前「已拍下，待付款」
+        的卡片做原位更新：message['1'] 是 '<x>.PNM' 字符串、内容在 message['4']，
+        这种结构会被 is_chat_message() 判成「非聊天消息」直接丢掉。
+        2026-12-30 05:02 的订单 5127928704030022435 就是这么漏发的 ——
+        reminderContent 明明是 '[已付款，待发货]'（自动发货触发词），流程却没走到判断。
+
+        字段换算：message['2'] → 买家/会话ID，message['4']['reminderContent'] → 文案，
+        message['4']['reminderUrl'] 里的 itemId → 商品ID，
+        message['4'] 按钮 targetUrl 里的 order_detail?id → 订单号。
+        不是这类消息、或内容不在自动发货触发词里时返回 None。
+        """
+        try:
+            if not isinstance(message, dict):
+                return None
+            payload = message.get('4')
+            if not isinstance(payload, dict):
+                return None
+            content = str(payload.get('reminderContent') or '').strip()
+            if not content or not self._is_auto_delivery_trigger(content):
+                return None
+            peer = str(message.get('2') or '').strip()
+            buyer_id = peer.split('@')[0] if '@' in peer else ''
+            if not buyer_id.isdigit():
+                return None
+            try:
+                created_ms = int(message.get('5') or 0)
+            except (TypeError, ValueError):
+                created_ms = 0
+            normalized = {
+                '1': {
+                    '2': peer,
+                    '5': created_ms or int(time.time() * 1000),
+                    '10': {
+                        'senderUserId': buyer_id,
+                        'reminderContent': content,
+                        'reminderUrl': payload.get('reminderUrl', ''),
+                        'reminderTitle': payload.get('reminderTitle', ''),
+                        'sessionType': payload.get('sessionType', '1'),
+                    },
+                },
+            }
+            # 订单号在卡片按钮的 targetUrl 里（order_detail?id=...），
+            # 提到 message['3'].orderId 供 _extract_order_id 的既有分支直接用。
+            order_match = re.search(r'order_detail\?id=(\d{10,})', str(payload))
+            if order_match:
+                normalized['3'] = {'orderId': order_match.group(1)}
+            return normalized
+        except Exception as e:
+            logger.debug(f"【{self.cookie_id}】解析卡片更新包失败: {self._safe_str(e)}")
+            return None
+
     def _is_system_or_order_event(self, message: str) -> bool:
         """统一识别需要绕过普通自动回复链路的系统和订单事件。"""
         try:
@@ -10179,6 +10233,19 @@ class XianyuLive:
                 logger.error(f"消息格式错误，期望字典但得到: {type(message)}")
                 logger.warning(f"消息内容: {message}")
                 return
+
+            # 【兼容】闲鱼有时不发「我已付款，等待你发货」聊天卡片，而是发「已拍下，待付款」
+            # 卡片的原位更新包（message['1'] 是字符串，不是聊天消息结构，会被
+            # is_chat_message() 判成「非聊天消息」丢掉）。这里先折算成标准聊天消息，
+            # 让后面的订单校验和自动发货流程正常接住。
+            card_update_message = self._normalize_card_update_message(message)
+            if card_update_message is not None:
+                logger.info(
+                    f"【{self.cookie_id}】🔄 卡片更新包按聊天消息处理: "
+                    f"{card_update_message['1']['10']['reminderContent']}"
+                    f" (买家 {card_update_message['1']['10']['senderUserId']})"
+                )
+                message = card_update_message
 
             # 【消息接收标识】记录收到消息的时间，用于控制Cookie刷新
             self.last_message_received_time = time.time()
