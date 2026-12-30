@@ -3148,7 +3148,7 @@ class XianyuSliderStealth:
             logger.debug(traceback.format_exc())
             return None
     
-    def login_with_password_playwright(self, account: str, password: str, show_browser: bool = False, notification_callback: Optional[Callable] = None) -> dict:
+    def login_with_password_playwright(self, account: str, password: str, show_browser: bool = False, notification_callback: Optional[Callable] = None, on_result: Optional[Callable] = None, on_close_timeout: Optional[Callable] = None) -> dict:
         """使用Playwright进行密码登录（新方法，替代DrissionPage）
         
         Args:
@@ -4052,6 +4052,15 @@ class XianyuSliderStealth:
                         
                         if cookies_dict:
                             logger.success("✅ 登录成功！Cookie有效")
+                            # 先把结果交出去再走 finally 的关浏览器：close 偶发卡死
+                            # （chrome 进程已退、驱动管道无响应）时，这个函数永远走不到
+                            # return，调用方也得一直等。回调在关闭之前触发，结果就不
+                            # 受关闭卡死影响。
+                            if on_result is not None:
+                                try:
+                                    on_result(cookies_dict)
+                                except Exception as cb_err:  # noqa: BLE001
+                                    logger.warning(f"【{self.pure_user_id}】on_result 回调失败: {cb_err}")
                             return cookies_dict
                         else:
                             logger.error("❌ 未获取到Cookie")
@@ -4076,12 +4085,19 @@ class XianyuSliderStealth:
                 #    "Playwright Sync API inside the asyncio loop"）；
                 # 2) close 又偶发卡死不返回（实测 4 小时），不能让它把槽位归还困死。
                 # 所以看门狗兜底：CLOSE_BROWSER_TIMEOUT 秒后看门狗线程归还槽位，
-                # 关闭本身不管卡多久都不再连累其它账号。
-                close_watchdog = threading.Timer(
-                    CLOSE_BROWSER_TIMEOUT,
-                    password_login_slots.release_all,
-                    kwargs={'instance': self, 'watchdog': True},
-                )
+                # 并回调 on_close_timeout —— 关闭既然卡住，调用方别再等本函数的
+                #返回值（成功时 Cookie 已经由 on_result 提前交出去了）。
+                def _after_close_timeout():
+                    password_login_slots.release_all(instance=self, watchdog=True)
+                    if on_close_timeout is not None:
+                        try:
+                            on_close_timeout()
+                        except Exception as cb_err:  # noqa: BLE001
+                            logger.warning(
+                                f"【{self.pure_user_id}】on_close_timeout 回调失败: {self._safe_str(cb_err)}"
+                            )
+
+                close_watchdog = threading.Timer(CLOSE_BROWSER_TIMEOUT, _after_close_timeout)
                 close_watchdog.daemon = True
                 close_watchdog.start()
                 try:
