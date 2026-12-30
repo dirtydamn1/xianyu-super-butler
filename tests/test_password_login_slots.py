@@ -81,5 +81,19 @@ class UnregisterInstanceGuardTests(unittest.TestCase):
         self.assertNotIn('u1', self.manager.active_instances)
 
 
+class LoginFunctionScopeTests(unittest.TestCase):
+
+    def test_no_local_threading_import_in_login_function(self):
+        """函数体内一句 `import threading` 会把整个函数的 threading 变成局部名，
+        在它执行之前引用就会 UnboundLocalError（2026-12-31 线上：登录成功拿到
+        Cookie 后，finally 里的看门狗 Timer 抛这个错，把成功的返回值也吞了）。
+        """
+        import inspect
+        from utils.xianyu_slider_stealth import XianyuSliderStealth
+
+        src = inspect.getsource(XianyuSliderStealth.login_with_password_playwright)
+        self.assertNotIn('import threading', src)
+
+
 if __name__ == '__main__':
     unittest.main()

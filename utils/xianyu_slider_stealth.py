@@ -3848,7 +3848,6 @@ class XianyuSliderStealth:
                                                 finally:
                                                     loop.close()
                                             
-                                            import threading
                                             thread = threading.Thread(target=run_async_callback)
                                             thread.start()
                                             logger.info(f"【{self.pure_user_id}】异步通知线程已启动")
