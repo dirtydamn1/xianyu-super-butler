@@ -3261,17 +3261,46 @@ class XianyuLive:
                     verification_url=verification_url
                 )
             
-            # 在单独的线程中运行同步的登录方法
-            slider = XianyuSliderStealth(user_id=self.cookie_id, enable_learning=False, headless=not show_browser)
-            login_attempted = True
-            XianyuLive._last_password_login_time[self.cookie_id] = time.time()
-            result = await asyncio.to_thread(
-                slider.login_with_password_playwright,
-                account=username,
-                password=password,
-                show_browser=show_browser,
-                notification_callback=notification_callback_wrapper
-            )
+            # 同步 Playwright 登录放在「一次性新线程」里跑，不用 asyncio.to_thread 的
+            # 共享线程池：sync Playwright 绑线程，一次登录若卡在关闭浏览器上，那个
+            # 线程的事件循环会一直留在 running 状态——线程池复用它之后再调
+            # sync_playwright().start() 直接报 "Playwright Sync API inside the
+            # asyncio loop"，该线程上的后续登录全部秒失败（2026-12-30 老虎账号连撞
+            # 三次）。一次性线程用完即弃，卡死也只废掉它自己。
+            # 顺带把 XianyuSliderStealth.__init__ 里的排队等槽位（最长 60 秒）也挪
+            # 出了事件循环，不再阻塞整个进程。
+            import threading
+
+            def _run_password_login():
+                nonlocal login_attempted
+                try:
+                    slider = XianyuSliderStealth(user_id=self.cookie_id, enable_learning=False, headless=not show_browser)
+                    login_attempted = True
+                    XianyuLive._last_password_login_time[self.cookie_id] = time.time()
+                    outcome = slider.login_with_password_playwright(
+                        account=username,
+                        password=password,
+                        show_browser=show_browser,
+                        notification_callback=notification_callback_wrapper
+                    )
+                except BaseException as login_exc:  # noqa: BLE001 - 原样交回事件循环
+                    # except 块结束 login_exc 会被删掉，lambda 必须靠默认参数抓住它
+                    login_loop.call_soon_threadsafe(
+                        lambda exc=login_exc: login_future.done() or login_future.set_exception(exc)
+                    )
+                else:
+                    login_loop.call_soon_threadsafe(
+                        lambda: login_future.done() or login_future.set_result(outcome)
+                    )
+
+            login_loop = asyncio.get_running_loop()
+            login_future = login_loop.create_future()
+            threading.Thread(
+                target=_run_password_login,
+                name=f'password-login-{self.cookie_id}',
+                daemon=True,
+            ).start()
+            result = await login_future
             
             if self._is_relogin_terminal():
                 # 其它恢复任务可能在等待浏览器期间已进入终态；迟到结果
