@@ -49,33 +49,54 @@ except ImportError:
 # 关闭浏览器（context.close() / playwright.stop()）在极端情况下会卡死不返回
 # （浏览器进程已退出、驱动管道无响应），实测卡住 4 小时不返回——卡在这里的话
 # 后面的槽位归还原代码永远执行不到，全局唯一的滑块并发槽位从此 1/1 泄漏。
-# 所以把关闭动作放守护线程执行，最多等 CLOSE_BROWSER_TIMEOUT 秒，超时放弃等待。
+#
+# 但关闭必须在创建 Playwright 的同一个线程里执行：同步 API 绑在 greenlet 上，
+# 换到别的线程调 close 会报 "Cannot switch to a different thread"，而且那个
+# 线程的 event loop 会一直留在 running 状态——线程池复用它之后再调
+# sync_playwright().start() 直接报 "Playwright Sync API inside the asyncio loop"，
+# 之后该线程上的每次密码登录都会秒失败（2026-12-30 老虎账号连撞三次）。
+#
+# 所以不用「换线程关闭」，改成关闭期间挂看门狗：超过 CLOSE_BROWSER_TIMEOUT 秒
+# 还没关完，就从看门狗线程归还槽位（只归还槽位，卡住的线程不管它——登录跑在
+# 一次性新线程里，卡死也只废掉它自己）。
 CLOSE_BROWSER_TIMEOUT = 20
 
 
-def cleanup_with_timeout(func: Callable, timeout: float = CLOSE_BROWSER_TIMEOUT):
-    """在守护线程里执行 func，最多等 timeout 秒。
+class PasswordLoginSlots:
+    """密码登录的槽位归还器。
 
-    返回 (finished, error)：
-    - 正常完成：(True, None)
-    - 抛出异常：(True, 异常对象)
-    - 超时未返回：(False, None)，守护线程被放弃，调用方继续往下走
+    一次密码登录会占用两个槽位：浏览器并发槽位（browser_limit）和滑块并发槽位
+    （concurrency_manager）。正常收尾和关浏览器卡死时的看门狗都可能来归还，
+    这里保证只归还一次——browser_limit 是普通 Semaphore，重复 release 会把
+    并发数抬高，比泄漏还糟。
     """
-    done = threading.Event()
-    outcome = {}
 
-    def _runner():
-        try:
-            func()
-        except Exception as e:  # noqa: BLE001 - 交回调用侧记日志
-            outcome['error'] = e
-        finally:
-            done.set()
+    def __init__(self, user_id: str, pure_user_id: str):
+        self.user_id = user_id
+        self.pure_user_id = pure_user_id
+        self.browser_slot_held = False
+        self._released = False
+        self._lock = threading.Lock()
 
-    threading.Thread(target=_runner, name='browser-cleanup', daemon=True).start()
-    if not done.wait(timeout):
-        return False, None
-    return True, outcome.get('error')
+    def mark_browser_slot_held(self) -> None:
+        self.browser_slot_held = True
+
+    def release_all(self, instance=None, watchdog: bool = False) -> None:
+        """归还两个槽位。watchdog=True 表示是看门狗超时兜底，打 warning 日志。"""
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
+            held = self.browser_slot_held
+            self.browser_slot_held = False
+        if held:
+            browser_limit.release_slot("密码登录")
+        concurrency_manager.unregister_instance(self.user_id, instance=instance)
+        if watchdog:
+            logger.warning(
+                f"【{self.pure_user_id}】⚠️ 关闭浏览器超过 {CLOSE_BROWSER_TIMEOUT} 秒仍未返回，"
+                f"看门狗兜底归还槽位"
+            )
 
 
 def find_chromium_executable() -> Optional[str]:
@@ -283,14 +304,23 @@ class SliderConcurrencyManager:
             if user_id in self.waiting_queue:
                 self.waiting_queue.remove(user_id)
     
-    def unregister_instance(self, user_id: str):
-        """注销实例"""
+    def unregister_instance(self, user_id: str, instance=None):
+        """注销实例。
+
+        传了 instance 时只注销这个实例本身：卡死的登录线程被看门狗抢先归还过
+        槽位之后，同一账号可能已经起了新登录；卡死线程哪天醒过来再走
+        finally，不能把新实例的登记删掉。
+        """
         with self.instance_lock:
-            if user_id in self.active_instances:
-                del self.active_instances[user_id]
-                # 提取纯用户ID用于日志显示
-                pure_user_id = self._extract_pure_user_id(user_id)
-                logger.info(f"【{pure_user_id}】实例已注销，当前活跃: {len(self.active_instances)}")
+            entry = self.active_instances.get(user_id)
+            if entry is None:
+                return
+            if instance is not None and entry.get('instance') is not instance:
+                return
+            del self.active_instances[user_id]
+            # 提取纯用户ID用于日志显示
+            pure_user_id = self._extract_pure_user_id(user_id)
+            logger.info(f"【{pure_user_id}】实例已注销，当前活跃: {len(self.active_instances)}")
     
     def _extract_pure_user_id(self, user_id: str) -> str:
         """提取纯用户ID（移除时间戳部分）"""
@@ -3130,9 +3160,9 @@ class XianyuSliderStealth:
         Returns:
             dict: Cookie字典，失败返回None
         """
-        # 槽位是否已占用。在 try 之前定义，确保后面任何异常路径的 finally
-        # 都能安全读到它。
-        password_login_slot_held = False
+        # 槽位由 PasswordLoginSlots 统一归还：正常收尾、异常、看门狗超时
+        # 三条路径都可能走到这里，保证只归还一次。
+        password_login_slots = PasswordLoginSlots(self.user_id, self.pure_user_id)
         try:
             # 检查日期有效性
             if not self._check_date_validity():
@@ -3200,7 +3230,7 @@ class XianyuSliderStealth:
             # 启动浏览器。先占槽位：这条路径由用户手动触发，但后台的 Cookie
             # 刷新、滑块验证同样在抢 CPU，弱机上并存会让登录变得更慢更易失败。
             browser_limit.acquire_slot("密码登录")
-            password_login_slot_held = True
+            password_login_slots.mark_browser_slot_held()
             playwright = sync_playwright().start()
             context = playwright.chromium.launch_persistent_context(
                 user_data_dir,
@@ -4039,26 +4069,33 @@ class XianyuSliderStealth:
                     self.playwright = original_playwright
             
             finally:
-                # 关闭浏览器。context.close()/playwright.stop() 偶发卡死不返回
-                # （浏览器进程已退出、驱动管道无响应），一旦卡住，外层 finally
-                # 就永远执行不到——实测卡了 4 小时，三个账号的密码登录全被卡在
-                # 「等待槽位超时，当前活跃: 1/1」。所以放守护线程里执行、最多等
-                # CLOSE_BROWSER_TIMEOUT 秒，超时就放弃等待、继续往下归还槽位。
-                finished, error = cleanup_with_timeout(
-                    lambda: (context.close(), playwright.stop())
+                # 关闭浏览器。两个约束打架，取这个组合：
+                # 1) context.close()/playwright.stop() 必须留在创建 Playwright 的
+                #    本线程里执行（同步 API 绑 greenlet，换线程会报 "Cannot switch
+                #    to a different thread"，还会把线程的 event loop 留在 running
+                #    状态，线程池复用后 sync_playwright().start() 直接报
+                #    "Playwright Sync API inside the asyncio loop"）；
+                # 2) close 又偶发卡死不返回（实测 4 小时），不能让它把槽位归还困死。
+                # 所以看门狗兜底：CLOSE_BROWSER_TIMEOUT 秒后看门狗线程归还槽位，
+                # 关闭本身不管卡多久都不再连累其它账号。
+                close_watchdog = threading.Timer(
+                    CLOSE_BROWSER_TIMEOUT,
+                    password_login_slots.release_all,
+                    kwargs={'instance': self, 'watchdog': True},
                 )
-                if not finished:
-                    logger.warning(
-                        f"【{self.pure_user_id}】⚠️ 关闭浏览器超时（{CLOSE_BROWSER_TIMEOUT}秒），"
-                        f"放弃等待并继续归还槽位"
-                    )
-                elif error is not None:
-                    logger.warning(f"【{self.pure_user_id}】关闭浏览器时出错: {error}")
-                else:
+                close_watchdog.daemon = True
+                close_watchdog.start()
+                try:
+                    context.close()
+                    playwright.stop()
                     logger.info(f"【{self.pure_user_id}】浏览器已关闭，缓存已保存")
-                if password_login_slot_held:
-                    password_login_slot_held = False
-                    browser_limit.release_slot("密码登录")
+                except Exception as close_err:
+                    logger.warning(
+                        f"【{self.pure_user_id}】关闭浏览器时出错: {self._safe_str(close_err)}"
+                    )
+                finally:
+                    close_watchdog.cancel()
+                password_login_slots.release_all(instance=self)
         
         except Exception as e:
             logger.error(f"【{self.pure_user_id}】密码登录流程异常: {e}")
@@ -4070,13 +4107,8 @@ class XianyuSliderStealth:
             # 更靠后的内层 try —— 浏览器启动本身失败时（弱机启动超时、内存不足、
             # Chromium 未安装）会直接跳到上面的 except，槽位就漏了。全局只有一个
             # 槽位，漏一次之后所有浏览器任务都要卡满 300 秒超时才动得了。
-            if password_login_slot_held:
-                password_login_slot_held = False
-                browser_limit.release_slot("密码登录")
-            # 归还滑块并发槽位：槽位在 __init__ 里占用，原本只有 close_browser()
-            # 会释放，而密码登录不走 run()，失败/早退一次就永久泄漏，
-            # 之后所有滑块任务都要等满 wait_timeout 再报「等待槽位超时」。
-            concurrency_manager.unregister_instance(self.user_id)
+            # 同时归还滑块并发槽位：槽位在 __init__ 里占用，失败/早退一次就泄漏。
+            password_login_slots.release_all(instance=self)
     
     def login_with_password_headful(self, account: str = None, password: str = None, show_browser: bool = False):
         """通过浏览器进行密码登录并获取Cookie (使用DrissionPage)
