@@ -3269,7 +3269,32 @@ class XianyuLive:
             # 三次）。一次性线程用完即弃，卡死也只废掉它自己。
             # 顺带把 XianyuSliderStealth.__init__ 里的排队等槽位（最长 60 秒）也挪
             # 出了事件循环，不再阻塞整个进程。
+            #
+            # 结果走 on_result 回调：登录成功后先交 Cookie 再关浏览器，close 偶发
+            # 卡死也不影响结果（2026-12-31 老虎登录拿到 28 个 Cookie 后卡在 close，
+            # 结果和重试一起丢）；关浏览器卡死超过看门狗时限时 on_close_timeout
+            # 把等待方叫醒，按失败处理去重试。
             import threading
+
+            login_loop = asyncio.get_running_loop()
+            login_future = login_loop.create_future()
+
+            def _complete_login(outcome, exc=None):
+                def _apply():
+                    if login_future.done():
+                        return
+                    if exc is not None:
+                        login_future.set_exception(exc)
+                    else:
+                        login_future.set_result(outcome)
+                login_loop.call_soon_threadsafe(_apply)
+
+            def _on_login_result(cookies):
+                _complete_login(cookies)
+
+            def _on_login_close_timeout():
+                logger.warning(f"【{self.cookie_id}】关闭浏览器超时未返回，放弃等待本次登录结果")
+                _complete_login(None)
 
             def _run_password_login():
                 nonlocal login_attempted
@@ -3281,26 +3306,27 @@ class XianyuLive:
                         account=username,
                         password=password,
                         show_browser=show_browser,
-                        notification_callback=notification_callback_wrapper
+                        notification_callback=notification_callback_wrapper,
+                        on_result=_on_login_result,
+                        on_close_timeout=_on_login_close_timeout,
                     )
                 except BaseException as login_exc:  # noqa: BLE001 - 原样交回事件循环
                     # except 块结束 login_exc 会被删掉，lambda 必须靠默认参数抓住它
-                    login_loop.call_soon_threadsafe(
-                        lambda exc=login_exc: login_future.done() or login_future.set_exception(exc)
-                    )
+                    _complete_login(None, login_exc)
                 else:
-                    login_loop.call_soon_threadsafe(
-                        lambda: login_future.done() or login_future.set_result(outcome)
-                    )
+                    _complete_login(outcome)
 
-            login_loop = asyncio.get_running_loop()
-            login_future = login_loop.create_future()
             threading.Thread(
                 target=_run_password_login,
                 name=f'password-login-{self.cookie_id}',
                 daemon=True,
             ).start()
-            result = await login_future
+            try:
+                # 兜底上限：人脸验证最多等 450 秒，加上加载/滑块时间留足余量
+                result = await asyncio.wait_for(login_future, timeout=900)
+            except asyncio.TimeoutError:
+                logger.warning(f"【{self.cookie_id}】等待密码登录结果超时（900秒），按失败处理")
+                result = None
             
             if self._is_relogin_terminal():
                 # 其它恢复任务可能在等待浏览器期间已进入终态；迟到结果
