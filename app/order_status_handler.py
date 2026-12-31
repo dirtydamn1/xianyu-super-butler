@@ -156,6 +156,18 @@ class OrderStatusHandler:
                 except Exception as parse_e:
                     logger.error(f"解析dynamicOperation JSON失败: {parse_e}")
             
+            # 方法2.5: 直接从顶层 message['3'].orderId 取订单号
+            # 「已付款，待发货」这类 tip 消息 message['1'] 里没有 6/targetUrl，
+            # 订单号只挂在 message['3'].orderId 上（XianyuAutoAsync._extract_order_id
+            # 早支持这条路，这里漏了），导致付款消息只能进待处理队列等后续消息回填。
+            if not order_id:
+                message_3 = message.get('3')
+                if isinstance(message_3, dict):
+                    direct_order_id = message_3.get('orderId')
+                    if direct_order_id and str(direct_order_id).isdigit():
+                        order_id = str(direct_order_id)
+                        logger.info(f'✅ 从message[3].orderId提取到订单ID: {order_id}')
+
             # 方法3: 从tip类型消息中提取订单ID（通过itemId和买家ID查询）
             if not order_id and isinstance(message_1, dict):
                 try:
@@ -196,7 +208,8 @@ class OrderStatusHandler:
 
                     # 搜索各种可能的订单ID模式
                     patterns = [
-                        r'orderId[=:](\d{10,})',  # orderId=123456789 或 orderId:123456789
+                        # 容忍 dict repr 里的引号和空格：'orderId': '123456789'
+                        r"""orderId["']?\s*[=:]\s*["']?(\d{10,})""",
                         r'order_detail\?id=(\d{10,})',  # order_detail?id=123456789
                         r'"id"\s*:\s*"?(\d{10,})"?',  # "id":"123456789" 或 "id":123456789
                         r'bizOrderId[=:](\d{10,})',  # bizOrderId=123456789
