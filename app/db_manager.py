@@ -7299,7 +7299,12 @@ class DBManager:
                     if amount is not None:
                         update_fields.append("amount = ?")
                         update_values.append(amount)
-                    if order_status is not None:
+                    if order_status is not None and order_status != "unknown":
+                        # 'unknown' 是「没拿到状态」的占位，不是平台给的结论：
+                        # 卖家端详情接口拿不到状态文案时会归一成 unknown，照写就会把
+                        # 交易卡片刚写好的 pending_ship 覆盖掉，自动发货随即被判
+                        # 「未确认待发货」跳过（2026-12-31 15:02 订单 3317065033091008859）。
+                        # 已有确定状态时不允许被 unknown 降级。
                         update_fields.append("order_status = ?")
                         update_values.append(order_status)
                     if cookie_id is not None:
